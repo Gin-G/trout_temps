@@ -584,7 +584,7 @@
   </div>
 </footer>
 
-<script src="/assets/usgs.js?v=1"></script>
+<script src="/assets/usgs.js?v=2"></script>
 <script>
 const cToF = c => c * 9/5 + 32;
 // A state's readings are good for this long before we ask USGS again.
@@ -712,37 +712,47 @@ function rememberState(code) {
   try { localStorage.setItem(STATE_KEY, code); } catch (e) { /* storage blocked */ }
 }
 
-// One row per gage, newest reading only. Names come from a separate USGS answer;
-// a gage we could not name is still a gage worth listing.
-function parseSeries(json, names = new Map()) {
-  return [...USGS.latestBySite(json).values()].map(({ site, c, time, at, lat, lon }) => {
+// One row per stream gage, newest reading only. What each gage is comes from a
+// separate USGS answer. Wells, lakes and springs report temperature too, but they
+// are not somewhere to fish a trout and have no page here, so they are left out.
+// A gage we know nothing about (that answer failed) is still worth listing.
+function parseSeries(json, info = new Map()) {
+  return [...USGS.latestBySite(json).values()].flatMap(({ site, c, time, at, lat, lon }) => {
+    const gage = info.get(site);
+    if (gage && !gage.stream) return [];
     const f = cToF(c);
-    return {
-      name: names.get(site) || `Gage ${site}`,
+    return [{
+      name: gage?.name || `Gage ${site}`,
+      hasPage: !!gage && hasPages(gage.state),
       site, lat, lon, time,
       stale: Date.now() - at > STALE_MS,
       c, f, cls: classify(f),
-    };
+    }];
   });
 }
 
-// Gage names for an area. They do not change between refreshes, so each area is
-// asked for once; a failure costs the names, not the readings.
-const nameCache = new Map();
-function namesFor(where) {
+// The states in the picker are the ones the build writes gage pages for.
+function hasPages(state) {
+  return [...els.state.options].some(o => o.text === state);
+}
+
+// What the gages in an area are. That does not change between refreshes, so each
+// area is asked for once; a failure costs the names, not the readings.
+const infoCache = new Map();
+function infoFor(where) {
   const key = JSON.stringify(where);
-  if (!nameCache.has(key)) {
-    nameCache.set(key, fetch(USGS.gageNamesUrl(where)).then(USGS.check).then(USGS.namesBySite)
-      .catch(() => { nameCache.delete(key); return new Map(); }));
+  if (!infoCache.has(key)) {
+    infoCache.set(key, fetch(USGS.gageInfoUrl(where)).then(USGS.check).then(USGS.gagesBySite)
+      .catch(() => { infoCache.delete(key); return new Map(); }));
   }
-  return nameCache.get(key);
+  return infoCache.get(key);
 }
 
 async function fetchGages(where) {
-  const [json, names] = await Promise.all([
-    fetch(USGS.latestTempsUrl(where)).then(USGS.check), namesFor(where),
+  const [json, info] = await Promise.all([
+    fetch(USGS.latestTempsUrl(where)).then(USGS.check), infoFor(where),
   ]);
-  return parseSeries(json, names);
+  return parseSeries(json, info);
 }
 
 const boxParam = b => ({ bbox: [b.west, b.south, b.east, b.north].join(',') });
@@ -972,12 +982,13 @@ function staleSection(rows, open) {
   </details>`;
 }
 
-// Every gage has a built page at /gage/<id>/ carrying its name, its location and
-// a month of readings — that is the page search engines index, so it is the one
-// the list and the map link to. detail.html still answers its old query-string
-// URLs; it just isn't where new links point.
+// Every stream gage in our states has a built page at /gage/<id>/ carrying its
+// name, its location and a month of readings — that is the page search engines
+// index, so it is the one the list and the map link to. "Near me" can reach past
+// those states; detail.html draws any gage from its number, so it covers the rest.
 function detailLink(d) {
-  return `/gage/${d.site}/`;
+  return d.hasPage ? `/gage/${d.site}/`
+    : `/detail.html?${new URLSearchParams({ site: d.site, name: d.name })}`;
 }
 
 // Gages that land in the same ~54px cell at this zoom are drawn as one pin.

@@ -105,4 +105,5 @@ Live at https://trout-temps.nickknows.net. Everything talks to USGS directly fro
 - [x] Link /near/ from the dashboard, which named /rivers/ twice and the town index not at all
 - [x] Link every gage page to the nearest gages on other rivers, so the deepest pages are not dead ends
 - [x] Move the build and every live page to the USGS Water Data API before waterservices.usgs.gov is switched off on 2027-02-22
+- [x] Leave wells, lakes and springs off the dashboard, which linked them to pages that were never built
 - [ ] Watch Search Console Performance for the first impressions on a river query, and see which of the three page types earns them

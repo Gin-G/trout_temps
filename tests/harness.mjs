@@ -86,6 +86,8 @@ export function usgsPayload(gages) {
         time_series_id: g.series ?? `s${i}`,
         monitoring_location_id: g.locationId ?? `USGS-${g.site}`,
         monitoring_location_name: g.name,
+        site_type_code: g.type ?? 'ST',
+        state_name: g.state ?? 'Colorado',
         parameter_code: '00010',
         time: new Date(Date.now() - (g.ageHours ?? 1) * 3600e3).toISOString(),
         value: g.c === null ? null : String(g.c ?? 12),

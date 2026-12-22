@@ -32,11 +32,12 @@
     return itemsUrl('latest-continuous', { parameter_code: TEMP, time: 'P1Y', ...where });
   }
 
-  // The readings carry no gage names, so those are a second question.
-  function gageNamesUrl(where) {
+  // The readings do not say what the gage is called, what it measures or which
+  // state it is in, so that is a second question.
+  function gageInfoUrl(where) {
     return itemsUrl('combined-metadata', {
       parameter_code: TEMP, data_type: 'Continuous values',
-      properties: 'monitoring_location_id,monitoring_location_name',
+      properties: 'monitoring_location_id,monitoring_location_name,site_type_code,state_name',
       skipGeometry: 'true', ...where,
     });
   }
@@ -74,10 +75,17 @@
     return best;
   }
 
-  function namesBySite(body) {
-    return new Map((body?.features || []).map(({ properties: p }) =>
-      [siteOf(p.monitoring_location_id), p.monitoring_location_name]));
+  // site -> { name, state, stream }. "Stream" is USGS's own type, ST and its
+  // variants; the rest are wells, lakes, springs and treatment plants.
+  function gagesBySite(body) {
+    return new Map((body?.features || []).map(({ properties: p }) => [siteOf(p.monitoring_location_id), {
+      name: p.monitoring_location_name,
+      state: p.state_name,
+      stream: isStream(p.site_type_code),
+    }]));
   }
+
+  const isStream = (siteType) => /^ST(-|$)/.test(siteType || '');
 
   // Unauthenticated callers share an hourly allowance per network address, so
   // "429" is worth saying in words: waiting fixes it and Refresh does not.
@@ -87,6 +95,6 @@
     return res.json();
   }
 
-  root.USGS = { itemsUrl, latestTempsUrl, gageNamesUrl, siteOf, locationId, reading, tempC,
-                latestBySite, namesBySite, check };
+  root.USGS = { itemsUrl, latestTempsUrl, gageInfoUrl, siteOf, locationId, reading, tempC,
+                latestBySite, gagesBySite, isStream, check };
 })(globalThis);

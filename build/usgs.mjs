@@ -93,7 +93,7 @@ function nationalGages() {
 export function streamGages(catalog, active, { code, name }) {
   const out = new Map();
   for (const { properties: p, geometry } of catalog) {
-    if (p.state_name !== name || !p.site_type_code?.startsWith('ST')) continue;
+    if (p.state_name !== name || !USGS.isStream(p.site_type_code)) continue;
     if (!active.has(p.monitoring_location_id)) continue;
     const id = USGS.siteOf(p.monitoring_location_id);
     if (out.has(id)) continue;   // a gage can have several sensors

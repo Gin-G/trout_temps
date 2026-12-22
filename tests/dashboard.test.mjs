@@ -4,7 +4,7 @@ import { loadDashboard, flush, usgsPayload } from './harness.mjs';
 
 const parse = (api, gages) => {
   const body = usgsPayload(gages);
-  return api.parseSeries(body, USGS.namesBySite(body));
+  return api.parseSeries(body, USGS.gagesBySite(body));
 };
 
 test('classify puts each reading in the right band', () => {
@@ -81,6 +81,26 @@ test('sensors that report together always resolve to the same one', () => {
   assert.equal(USGS.latestBySite({ features: [f('a', '5'), f('b', '4')] }).get('1').c, 5);
 });
 
+test('wells, lakes and springs are left out; every kind of stream stays', () => {
+  const { api } = loadDashboard();
+  const rows = parse(api, ['ST', 'ST-CA', 'ST-DCH', 'GW', 'LK', 'SP', 'ES', 'FA-STS']
+    .map(type => ({ name: type, site: type, type })));
+  assert.deepEqual(rows.map(r => r.name), ['ST', 'ST-CA', 'ST-DCH']);
+});
+
+test('no gage links to a page the build does not write', () => {
+  const { api } = loadDashboard();
+  const [here, nevada] = parse(api, [
+    { name: 'HERE', site: '1', state: 'Colorado' },
+    { name: 'TRUCKEE RV NR RENO, NV', site: '2', state: 'Nevada' },
+  ]);
+  assert.equal(api.detailLink(here), '/gage/1/');
+  assert.equal(api.detailLink(nevada), '/detail.html?site=2&name=TRUCKEE+RV+NR+RENO%2C+NV');
+  // Nothing known about it: the page that works for any gage is the safe link.
+  const [unknown] = api.parseSeries(usgsPayload([{ site: '3' }]));
+  assert.match(api.detailLink(unknown), /^\/detail\.html\?site=3&/);
+});
+
 test('a gage whose name did not arrive is still listed', () => {
   const { api } = loadDashboard();
   assert.equal(api.parseSeries(usgsPayload([{ site: '06701900', c: 9 }]))[0].name, 'Gage 06701900');
@@ -143,7 +163,7 @@ test('gage links point at the built page for that gage', () => {
   // send visitors and crawlers to the same URL.
   const { api } = loadDashboard({ search: '?state=nm' });
   api.els.state.value = 'nm';
-  const href = api.detailLink({ site: '08279500', name: 'RIO GRANDE DEL RANCHO' });
+  const href = api.detailLink({ hasPage: true, site: '08279500', name: 'RIO GRANDE DEL RANCHO' });
   assert.equal(href, '/gage/08279500/');
 });
 
