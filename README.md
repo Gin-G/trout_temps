@@ -73,11 +73,23 @@ and picking "Colorado" hides it. "Near me" asks the browser for a position and
 queries a 100-mile box around it instead (widening once to 150 if that box is
 nearly empty), sorted by distance.
 
-USGS rejects a bounding box over 25 square degrees measured at the equator, so
-`boundingBox()` clamps to that. The corners go out rounded to one decimal —
+`boundingBox()` clamps the box to 25 square degrees measured at the equator, to
+keep the answer small. The corners go out rounded to one decimal —
 about seven miles — which is all USGS needs and keeps the visitor's actual
 position out of a URL. Nothing prompts for location until the button is pressed;
 a refusal falls back to the state picker and says why.
+
+## Where the readings come from
+
+Everything goes through `assets/usgs.js`, which the pages and the build both load.
+It reads the [USGS Water Data API](https://api.waterdata.usgs.gov/) with no key.
+(The older `waterservices.usgs.gov` is switched off on 22 February 2027.)
+USGS limits how many unauthenticated requests one network address can make in an
+hour, so the page caches a state for five minutes and its gage names for the
+visit, and the build asks its two biggest questions once for the whole country.
+
+A gage gets a page if USGS types it as a stream, it has a temperature sensor, and
+it has sent any reading at all in the last year.
 
 ## Development
 

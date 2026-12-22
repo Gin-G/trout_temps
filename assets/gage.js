@@ -64,41 +64,65 @@ if (!site) {
 }
 
 // Group a USGS payload into readings per parameter code, dropping no-data points.
-function groupByCode(series) {
-  const byCode = {};
-  (series || []).forEach(ts => {
-    const code = ts.variable?.variableCode?.[0]?.value;
-    const pts = (ts.values?.[0]?.value || [])
-      .map(v => ({ t: new Date(v.dateTime), raw: parseFloat(v.value) }))
-      .filter(p => !isNaN(p.raw) && p.raw !== -999999);
-    if (pts.length) byCode[code] = pts;
+// A gage can carry several sensors for one parameter; drawing them all as one
+// line would zigzag between them, so the one with the freshest reading is drawn
+// (the fuller one, if they are level).
+function groupByCode(features) {
+  const series = {};
+  (features || []).forEach(({ properties: p }) => {
+    const raw = USGS.reading(p.value);
+    if (isNaN(raw)) return;
+    const ofCode = series[p.parameter_code] ||= {};
+    (ofCode[p.time_series_id] ||= []).push({ t: new Date(p.time), raw });
   });
+  const byCode = {};
+  for (const [code, ofCode] of Object.entries(series)) {
+    const lines = Object.values(ofCode);
+    lines.forEach(pts => pts.sort((a, b) => a.t - b.t));
+    const end = pts => pts[pts.length - 1].t.getTime();
+    lines.sort((a, b) => end(b) - end(a) || b.length - a.length);
+    byCode[code] = lines[0];
+  }
   return byCode;
 }
 
-async function load() {
-  const url = `https://waterservices.usgs.gov/nwis/iv/?format=json&sites=${site}`
-            + `&parameterCd=${codeList}&period=P7D`;
+// Readings carry no gage name. A generated page already has one; the dynamic
+// page asks, and does without if that fails.
+async function fetchName() {
   try {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('USGS service returned ' + res.status);
-    const json = await res.json();
-    const series = json.value?.timeSeries || [];
-    if (!series.length) throw new Error('No data returned for this gage in the last 7 days');
+    const body = await USGS.check(await fetch(USGS.itemsUrl('monitoring-locations', {
+      id: USGS.locationId(site), properties: 'monitoring_location_name', skipGeometry: 'true',
+    })));
+    return body.features?.[0]?.properties.monitoring_location_name || null;
+  } catch (e) { return null; }
+}
 
-    // Header info from the first series. A generated page already carries a
-    // title-cased heading and its own sub-line, and USGS' raw ALL-CAPS name
-    // would be a downgrade — so only the dynamic page takes these.
-    const info = series[0].sourceInfo;
+async function load() {
+  const url = USGS.itemsUrl('continuous', {
+    monitoring_location_id: USGS.locationId(site), parameter_code: codeList, time: 'P7D',
+    properties: 'time_series_id,parameter_code,time,value', skipGeometry: 'true',
+  });
+  try {
+    const [json, name] = await Promise.all([
+      fetch(url).then(USGS.check), GAGE ? null : fetchName(),
+    ]);
+    const features = json.features || [];
+    if (!features.length) throw new Error('No data returned for this gage in the last 7 days');
+
+    // A generated page already carries a title-cased heading and its own
+    // sub-line, and USGS' raw ALL-CAPS name would be a downgrade — so only the
+    // dynamic page takes these.
     if (!GAGE) {
-      document.getElementById('title').textContent = info.siteName;
-      setPageIdentity(info.siteName);
+      if (name) {
+        document.getElementById('title').textContent = name;
+        setPageIdentity(name);
+      }
       document.getElementById('sub').innerHTML =
         `Gage ${site} · `
         + `<a href="https://waterdata.usgs.gov/monitoring-location/${site}/" target="_blank" rel="noopener">USGS page ↗</a>`;
     }
 
-    const byCode = groupByCode(series);
+    const byCode = groupByCode(features);
     renderNow(byCode);
     renderCharts(byCode);
   } catch (e) {

@@ -123,7 +123,7 @@ test('a gage page hands the shared script its identity', () => {
   // Without this the script would overwrite the served heading with USGS' raw
   // ALL-CAPS name and rewrite the canonical at detail.html.
   assert.match(html, /window\.TROUT_GAGE=\{\s*"site": "402114105350101"/);
-  assert.match(html, /<script src="\/assets\/gage\.js"><\/script>/);
+  assert.match(html, /<script src="\/assets\/gage\.js\?v=\d+"><\/script>/);
 });
 
 test('a gage page publishes its location and provenance as structured data', () => {

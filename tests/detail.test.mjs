@@ -6,11 +6,11 @@ import { loadDetail } from './harness.mjs';
 // and never reaches for the network.
 const detail = () => loadDetail().api;
 
-const series = (code, values) => ({
-  sourceInfo: { siteName: 'TEST GAGE', siteCode: [{ value: '06701900' }] },
-  variable: { variableCode: [{ value: code }] },
-  values: [{ value: values.map(v => ({ value: String(v), dateTime: '2026-08-20T12:00:00.000-06:00' })) }],
-});
+const series = (code, values, { id = code, start = Date.UTC(2026, 7, 20) } = {}) =>
+  values.map((v, i) => ({ properties: {
+    time_series_id: id, parameter_code: code,
+    time: new Date(start + i * 900e3).toISOString(), value: v === null ? null : String(v),
+  } }));
 
 const points = (...vals) => vals.map((v, i) => ({ t: new Date(1755000000000 + i * 3600000), v }));
 
@@ -24,7 +24,7 @@ test('the verdict flips at the 65F threshold', () => {
 
 test('groupByCode keys readings by USGS parameter code', () => {
   const api = detail();
-  const byCode = api.groupByCode([series('00010', [12.1, 12.4]), series('00060', [250, 245])]);
+  const byCode = api.groupByCode([...series('00010', [12.1, 12.4]), ...series('00060', [250, 245])]);
   assert.deepEqual(Object.keys(byCode).sort(), ['00010', '00060']);
   assert.equal(byCode['00010'].length, 2);
   assert.equal(byCode['00010'][1].raw, 12.4);
@@ -33,14 +33,29 @@ test('groupByCode keys readings by USGS parameter code', () => {
 
 test('groupByCode drops no-data sentinels and unparseable values', () => {
   const api = detail();
-  const byCode = api.groupByCode([series('00010', [-999999, 11.2, 'Ice'])]);
+  const byCode = api.groupByCode(series('00010', [-999999, null, 11.2, 'Ice', '']));
   assert.deepEqual(byCode['00010'].map(p => p.raw), [11.2]);
 });
 
 test('a parameter with nothing usable is left out entirely', () => {
   const api = detail();
-  const byCode = api.groupByCode([series('63680', [-999999]), series('00010', [10])]);
+  const byCode = api.groupByCode([...series('63680', [null]), ...series('00010', [10])]);
   assert.deepEqual(Object.keys(byCode), ['00010']);
+});
+
+test('readings are put in time order, which the API does not promise', () => {
+  const api = detail();
+  const byCode = api.groupByCode(series('00010', [1, 2, 3, 4]).reverse());
+  assert.deepEqual(byCode['00010'].map(p => p.raw), [1, 2, 3, 4]);
+});
+
+test('two sensors for one parameter are not drawn as one zigzag line', () => {
+  const api = detail();
+  const old = series('00010', [30, 30, 30, 30], { id: 'old', start: Date.UTC(2026, 7, 18) });
+  const now = series('00010', [10, 11], { id: 'now' });
+  for (const list of [[...old, ...now], [...now, ...old]]) {
+    assert.deepEqual(api.groupByCode(list)['00010'].map(p => p.raw), [10, 11]);
+  }
 });
 
 test('groupByCode tolerates an empty series list', () => {

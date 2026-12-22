@@ -1,29 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadDashboard, flush } from './harness.mjs';
+import { loadDashboard, flush, usgsPayload } from './harness.mjs';
 
-// A trimmed-down shape of what waterservices.usgs.gov actually returns.
-// Timestamps are relative to now: the page treats a reading over a day old as
-// stale, so a fixture pinned to a fixed date starts failing the moment that
-// date is a day in the past. `ageHours` is how a test asks for a stale one.
-function usgsPayload(sites) {
-  return {
-    value: {
-      timeSeries: sites.map(s => ({
-        sourceInfo: {
-          siteName: s.name,
-          siteCode: [{ value: s.site }],
-          geoLocation: s.geo === false ? {} : { geogLocation: { latitude: s.lat ?? 39.1, longitude: s.lon ?? -105.2 } },
-        },
-        variable: { variableCode: [{ value: '00010' }] },
-        values: [{ value: (s.values ?? []).map(v => ({
-          value: String(v),
-          dateTime: new Date(Date.now() - (s.ageHours ?? 1) * 3600e3).toISOString(),
-        })) }],
-      })),
-    },
-  };
-}
+const parse = (api, gages) => {
+  const body = usgsPayload(gages);
+  return api.parseSeries(body, USGS.namesBySite(body));
+};
 
 test('classify puts each reading in the right band', () => {
   const { api } = loadDashboard();
@@ -49,11 +31,9 @@ test('a cluster takes the worst band it contains', () => {
   assert.equal(api.worstClass([{ cls: 'safe' }, { cls: 'danger' }, { cls: 'caution' }]), 'danger');
 });
 
-test('parseSeries keeps the latest reading and converts to Fahrenheit', () => {
+test('parseSeries reads a gage and converts to Fahrenheit', () => {
   const { api } = loadDashboard();
-  const rows = api.parseSeries(usgsPayload([
-    { name: 'SOUTH PLATTE RIVER', site: '06701900', values: ['10.0', '18.3'] },
-  ]));
+  const rows = parse(api, [{ name: 'SOUTH PLATTE RIVER', site: '06701900', c: 18.3 }]);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].name, 'SOUTH PLATTE RIVER');
   assert.equal(rows[0].site, '06701900');
@@ -61,43 +41,78 @@ test('parseSeries keeps the latest reading and converts to Fahrenheit', () => {
   assert.ok(Math.abs(rows[0].f - 64.94) < 0.001);
   assert.equal(rows[0].cls, 'caution');
   assert.equal(rows[0].lat, 39.1);
+  assert.equal(rows[0].lon, -105.2);
 });
 
 test('parseSeries drops gages with no usable reading', () => {
   const { api } = loadDashboard();
-  const rows = api.parseSeries(usgsPayload([
-    { name: 'NO DATA', site: '1', values: [] },
-    { name: 'SENTINEL', site: '2', values: ['12.0', '-999999'] },
-    { name: 'BLANK', site: '3', values: [''] },
-    { name: 'JUNK', site: '4', values: ['n/a'] },
-    { name: 'GOOD', site: '5', values: ['9.4'] },
-  ]));
+  const rows = parse(api, [
+    // Number(null) is 0: a suppressed reading must not become 32°F water.
+    { name: 'SUPPRESSED', site: '1', c: null },
+    { name: 'SENTINEL', site: '2', c: -999999 },
+    { name: 'BLANK', site: '3', c: '' },
+    { name: 'JUNK', site: '4', c: 'n/a' },
+    { name: 'BROKEN', site: '6', c: 180 },
+    { name: 'GOOD', site: '5', c: 9.4 },
+  ]);
   assert.deepEqual(rows.map(r => r.name), ['GOOD']);
 });
 
-test('parseSeries de-dupes sites that report several sub-series', () => {
+test('a gage with several sensors is one row, from the freshest', () => {
   const { api } = loadDashboard();
-  const rows = api.parseSeries(usgsPayload([
-    { name: 'FRYING PAN RIVER', site: '09080400', values: ['8.0'] },
-    { name: 'FRYING PAN RIVER', site: '09080400', values: ['8.4'] },
-    { name: 'ROARING FORK', site: '09085000', values: ['11.0'] },
-  ]));
-  assert.equal(rows.length, 2);
-  assert.equal(rows[0].c, 8.0);   // first sub-series wins
+  const sensors = [
+    { name: 'FRYING PAN', site: '09080400', c: 3, ageHours: 5000, series: 'a' },   // retired
+    { name: 'FRYING PAN', site: '09080400', c: 8.4, ageHours: 1, series: 'c' },
+    { name: 'FRYING PAN', site: '09080400', c: null, ageHours: 0, series: 'd' },   // iced up
+    { name: 'ROARING FORK', site: '09085000', c: 11 },
+  ];
+  // The API promises no order, so the answer cannot depend on it.
+  for (const list of [sensors, [...sensors].reverse()]) {
+    const rows = parse(api, list);
+    assert.equal(rows.length, 2);
+    assert.equal(rows.find(r => r.site === '09080400').c, 8.4);
+  }
+});
+
+test('sensors that report together always resolve to the same one', () => {
+  const at = '2026-12-22T17:00:00+00:00';
+  const f = (id, value) => ({ properties: { time_series_id: id, monitoring_location_id: 'USGS-1', time: at, value } });
+  assert.equal(USGS.latestBySite({ features: [f('b', '4'), f('a', '5')] }).get('1').c, 5);
+  assert.equal(USGS.latestBySite({ features: [f('a', '5'), f('b', '4')] }).get('1').c, 5);
+});
+
+test('a gage whose name did not arrive is still listed', () => {
+  const { api } = loadDashboard();
+  assert.equal(api.parseSeries(usgsPayload([{ site: '06701900', c: 9 }]))[0].name, 'Gage 06701900');
+});
+
+test('losing the names answer does not lose the readings', async () => {
+  const fetchImpl = async (url) => (url.includes('combined-metadata')
+    ? { ok: false, status: 503 }
+    : { ok: true, json: async () => usgsPayload([{ name: 'X', site: '77', c: 9 }]) });
+  const { api, nodes } = loadDashboard({ fetchImpl });
+  await api.load({ force: true });
+  assert.match(nodes.get('stations').innerHTML, /Gage 77/);
+  assert.doesNotMatch(nodes.get('stations').innerHTML, /Couldn't reach/);
+});
+
+test('site numbers round-trip, including gages another agency runs', () => {
+  assert.equal(USGS.siteOf('USGS-06701900'), '06701900');
+  assert.equal(USGS.locationId('06701900'), 'USGS-06701900');
+  assert.equal(USGS.siteOf('MN040-465652094394701'), 'MN040-465652094394701');
+  assert.equal(USGS.locationId('MN040-465652094394701'), 'MN040-465652094394701');
 });
 
 test('parseSeries survives an empty or malformed payload', () => {
   const { api } = loadDashboard();
   assert.deepEqual(api.parseSeries({}), []);
-  assert.deepEqual(api.parseSeries({ value: {} }), []);
-  assert.deepEqual(api.parseSeries({ value: { timeSeries: [] } }), []);
+  assert.deepEqual(api.parseSeries(null), []);
+  assert.deepEqual(api.parseSeries({ features: [] }), []);
 });
 
 test('a gage with no coordinates parses but is not mappable', () => {
   const { api } = loadDashboard();
-  const [row] = api.parseSeries(usgsPayload([
-    { name: 'NO GEO', site: '7', values: ['10'], geo: false },
-  ]));
+  const [row] = parse(api, [{ name: 'NO GEO', site: '7', geo: false }]);
   assert.ok(Number.isNaN(row.lat));
 });
 
@@ -133,10 +148,11 @@ test('gage links point at the built page for that gage', () => {
 });
 
 test('readings are cached per state until Refresh forces a re-fetch', async () => {
-  let calls = 0;
-  const fetchImpl = async () => {
-    calls++;
-    return { ok: true, json: async () => usgsPayload([{ name: 'CACHED', site: '9', values: ['10'] }]) };
+  let calls = 0;      // readings
+  let names = 0;
+  const fetchImpl = async (url) => {
+    if (url.includes('combined-metadata')) names++; else calls++;
+    return { ok: true, json: async () => usgsPayload([{ name: 'CACHED', site: '9', c: 10 }]) };
   };
   const { api } = loadDashboard({ fetchImpl });
   await flush();                       // the page's own startup load
@@ -148,6 +164,7 @@ test('readings are cached per state until Refresh forces a re-fetch', async () =
   api.els.state.value = 'mt';          // a different state is not cached yet
   await api.load();
   assert.equal(calls, 3);
+  assert.equal(names, 2, 'names are asked for once per state, not on every refresh');
 });
 
 test('a failed fetch explains itself in the live region', async () => {
@@ -157,13 +174,19 @@ test('a failed fetch explains itself in the live region', async () => {
   assert.match(nodes.get('status').textContent, /503/);
 });
 
+test('being rate-limited is explained, since Refresh will not fix it', async () => {
+  const { api, nodes } = loadDashboard({ fetchImpl: async () => ({ ok: false, status: 429 }) });
+  await api.load();
+  assert.match(nodes.get('stations').innerHTML, /limiting requests from your network/);
+});
+
 test('a successful load announces the counts', async () => {
   const fetchImpl = async () => ({
     ok: true,
     json: async () => usgsPayload([
-      { name: 'COLD CREEK', site: '1', values: ['8'] },     // 46.4F safe
-      { name: 'WARM CREEK', site: '2', values: ['16'] },    // 60.8F caution
-      { name: 'HOT CREEK', site: '3', values: ['20'] },     // 68.0F danger
+      { name: 'COLD CREEK', site: '1', c: 8 },     // 46.4F safe
+      { name: 'WARM CREEK', site: '2', c: 16 },    // 60.8F caution
+      { name: 'HOT CREEK', site: '3', c: 20 },     // 68.0F danger
     ]),
   });
   const { api, nodes } = loadDashboard({ fetchImpl });
@@ -185,7 +208,7 @@ test('timeAgo reads like a person wrote it', () => {
 test('gages that overlap on screen collapse into one cluster pin', async () => {
   const fetchImpl = async () => ({
     ok: true,
-    json: async () => usgsPayload([{ name: 'ANY', site: '1', values: ['10'] }]),
+    json: async () => usgsPayload([{ name: 'ANY', site: '1', c: 10 }]),
   });
   const { api } = loadDashboard({ fetchImpl });
   // At the stub projection (100px per degree) a 54px cell is 0.54 degrees.

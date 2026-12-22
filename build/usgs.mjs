@@ -1,4 +1,4 @@
-// Build-time reads of the three USGS services the generated pages are made from.
+// Build-time reads of the USGS Water Data API the generated pages are made from.
 //
 // Nothing here runs in the browser: the pages fetch their own live readings at
 // view time. What the build bakes in is the part a crawler has to be able to see
@@ -6,8 +6,8 @@
 // the water has actually been doing for the last month.
 
 import { riverName, stationName, slugify } from './rivers.mjs';
+import '../assets/usgs.js';   // defines the USGS global
 
-const BASE = 'https://waterservices.usgs.gov/nwis';
 export const DAYS = 30;
 
 export const STATES = [
@@ -23,78 +23,89 @@ export const STATES = [
 
 export const cToF = (c) => c * 9 / 5 + 32;
 
-async function get(url, { json = true } = {}) {
-  // USGS rate-limits and occasionally 503s a big state; a couple of retries with
-  // a pause is the difference between a build that works and one that flakes.
+// Every feature behind a URL, following the API's `next` links.
+//
+// The build runs unattended once a week, so it can afford to be patient: a busy
+// or throttled USGS gets about four minutes to recover before the build gives up.
+const WAITS_S = [5, 15, 30, 60, 120];
+async function getAll(url) {
+  const features = [];
+  while (url) {
+    const body = await get(url);
+    // An error page or a changed format must fail the build, not empty the site.
+    if (!Array.isArray(body?.features)) throw new Error(`USGS answered without features: ${url}`);
+    features.push(...body.features);
+    url = body.links?.find((l) => l.rel === 'next')?.href;
+  }
+  return features;
+}
+
+async function get(url) {
   let lastErr;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    if (attempt) await new Promise((r) => setTimeout(r, 2000 * attempt));
+  for (let attempt = 0; attempt <= WAITS_S.length; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, WAITS_S[attempt - 1] * 1000));
     try {
-      const res = await fetch(url, { headers: { 'User-Agent': 'trout-temps-build (+https://trout-temps.nickknows.net)' } });
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'trout-temps-build (+https://trout-temps.nickknows.net)' },
+        signal: AbortSignal.timeout(90e3),
+      });
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-      return json ? await res.json() : await res.text();
+      return await res.json();
     } catch (e) {
       lastErr = e;
+      console.warn(`  USGS try ${attempt + 1} failed: ${e.message}`);
     }
   }
-  throw new Error(`USGS request failed after 4 tries: ${url}\n  ${lastErr.message}`);
+  throw new Error(`USGS request failed after ${WAITS_S.length + 1} tries: ${url}\n  ${lastErr.message}`);
 }
 
-// --- site service: where the gage is, how high, how much it drains ----------
+// --- which gages to publish -------------------------------------------------
 
-function parseRdb(text) {
-  const lines = text.split('\n').filter((l) => l && !l.startsWith('#'));
-  if (lines.length < 2) return [];
-  const cols = lines[0].split('\t');
-  return lines.slice(2).map((line) => {
-    const cells = line.split('\t');
-    const row = {};
-    cols.forEach((c, i) => { row[c] = (cells[i] || '').trim(); });
-    return row;
-  });
+// Both of these are asked once for the whole country and shared by every state:
+// unauthenticated callers get a limited number of requests an hour.
+let national;
+function nationalGages() {
+  national ||= Promise.all([
+    getAll(USGS.itemsUrl('combined-metadata', {
+      parameter_code: '00010', data_type: 'Continuous values',
+      properties: 'monitoring_location_id,monitoring_location_name,state_name,site_type_code,'
+                + 'altitude,drainage_area,hydrologic_unit_code',
+    })),
+    getAll(USGS.itemsUrl('latest-continuous', {
+      time: 'P1Y', properties: 'monitoring_location_id', skipGeometry: 'true',
+    })),
+  ]).then(([catalog, recent]) => ({
+    catalog, active: new Set(recent.map((f) => f.properties.monitoring_location_id)),
+  }));
+  return national;
 }
 
-// The stream sites in a state, keyed by site number.
+// The stream gages in a state with a temperature sensor that are still running.
 //
-// This is also the allow-list. The instantaneous-values service answers with
-// everything that reports parameter 00010, which includes groundwater wells,
-// reservoirs and urban drains -- and a well called "29N.12W.22.1321A BLM-15 CRN
-// WELL" parses into a river name of exactly that shape, so for a while the site
-// published a hundred pages titled "... Well River". A trout-stream site should
-// only carry what USGS itself types as a stream.
-async function fetchSites(state) {
-  const url = `${BASE}/site/?format=rdb&stateCd=${state}&siteOutput=expanded`
-            + `&siteType=ST&hasDataTypeCd=iv&siteStatus=active`;
-  const rows = parseRdb(await get(url, { json: false }));
-  const byId = new Map();
-  for (const r of rows) {
-    if (!r.site_no) continue;
-    byId.set(r.site_no, {
-      elevationFt: r.alt_va ? Number(r.alt_va) : null,
-      drainageSqMi: r.drain_area_va ? Number(r.drain_area_va) : null,
-      huc: r.huc_cd || null,
-    });
-  }
-  return byId;
-}
-
-// --- instantaneous values: which gages actually report temperature ----------
-
-async function fetchGages(state) {
-  const url = `${BASE}/iv/?format=json&stateCd=${state}&parameterCd=00010&siteStatus=active`;
-  const body = await get(url);
+// "Stream" is USGS's own site type (ST and its variants). Groundwater wells and
+// reservoirs report temperature too, and a well called "29N.12W.22.1321A BLM-15
+// CRN WELL" parses into a river name of exactly that shape, so for a while the
+// site published a hundred pages titled "... Well River".
+//
+// "Still running" means the gage sent *anything* in the last year, not
+// necessarily temperature: a creek whose thermometer is out for the winter keeps
+// its page, and one dismantled in 2013 does not get one.
+export function streamGages(catalog, active, { code, name }) {
   const out = new Map();
-  for (const ts of body?.value?.timeSeries || []) {
-    const info = ts.sourceInfo;
-    const id = info?.siteCode?.[0]?.value;
-    if (!id || out.has(id)) continue;   // a gage can report several sub-series
-    const geo = info.geoLocation?.geogLocation;
+  for (const { properties: p, geometry } of catalog) {
+    if (p.state_name !== name || !p.site_type_code?.startsWith('ST')) continue;
+    if (!active.has(p.monitoring_location_id)) continue;
+    const id = USGS.siteOf(p.monitoring_location_id);
+    if (out.has(id)) continue;   // a gage can have several sensors
     out.set(id, {
       id,
-      state,
-      rawName: info.siteName,
-      lat: geo ? Number(geo.latitude) : null,
-      lon: geo ? Number(geo.longitude) : null,
+      state: code,
+      rawName: p.monitoring_location_name,
+      lat: geometry?.coordinates?.[1] ?? null,
+      lon: geometry?.coordinates?.[0] ?? null,
+      elevationFt: p.altitude ?? null,
+      drainageSqMi: p.drainage_area ?? null,
+      huc: p.hydrologic_unit_code ?? null,
     });
   }
   return out;
@@ -106,27 +117,38 @@ function isoDaysAgo(n) {
   return new Date(Date.now() - n * 86400e3).toISOString().slice(0, 10);
 }
 
-async function fetchDailyStats(state) {
-  const url = `${BASE}/dv/?format=json&stateCd=${state}&parameterCd=00010`
-            + `&statCd=00001,00002,00003&startDT=${isoDaysAgo(DAYS)}&endDT=${isoDaysAgo(1)}`
-            + `&siteStatus=active`;
-  const body = await get(url);
-  const bySite = new Map();
-  for (const ts of body?.value?.timeSeries || []) {
-    const id = ts.sourceInfo?.siteCode?.[0]?.value;
-    const stat = ts.variable?.options?.option?.find((o) => o.name === 'Statistic')?.optionCode;
-    if (!id || !stat) continue;
-    const entry = bySite.get(id) || { max: [], min: [], mean: [] };
-    const key = stat === '00001' ? 'max' : stat === '00002' ? 'min' : stat === '00003' ? 'mean' : null;
-    if (!key) continue;
-    for (const v of ts.values?.[0]?.value || []) {
-      const c = Number(v.value);
-      // USGS uses -999999 for "no reading"; a trout stream is never -999999°C.
-      if (!Number.isFinite(c) || c < -50 || c > 60) continue;
-      entry[key].push({ date: v.dateTime.slice(0, 10), c });
-    }
-    bySite.set(id, entry);
+async function fetchDailyStats(stateName) {
+  return dailyStats(await getAll(USGS.itemsUrl('daily', {
+    parameter_code: '00010', state_name: stateName, statistic_id: '00001,00002,00003',
+    time: `${isoDaysAgo(DAYS)}/${isoDaysAgo(1)}`,
+    properties: 'time_series_id,monitoring_location_id,statistic_id,time,value',
+    skipGeometry: 'true',
+  })));
+}
+
+const STATS = { '00001': 'max', '00002': 'min', '00003': 'mean' };
+
+// Of several sensors at one gage, the one with the most days is used on its own:
+// mixing them would count the same day twice.
+function fullest(bySeries) {
+  const [best] = [...bySeries].sort(([a, x], [b, y]) => y.length - x.length || (a < b ? -1 : 1));
+  return best ? best[1].sort((x, y) => (x.date < y.date ? -1 : 1)) : [];
+}
+
+export function dailyStats(features) {
+  const raw = new Map();
+  for (const { properties: p } of features) {
+    const key = STATS[p.statistic_id];
+    const c = USGS.tempC(p.value);
+    if (!key || Number.isNaN(c)) continue;
+    const id = USGS.siteOf(p.monitoring_location_id);
+    if (!raw.has(id)) raw.set(id, { max: new Map(), min: new Map(), mean: new Map() });
+    const series = raw.get(id)[key];
+    if (!series.has(p.time_series_id)) series.set(p.time_series_id, []);
+    series.get(p.time_series_id).push({ date: p.time.slice(0, 10), c });
   }
+  const bySite = new Map([...raw].map(([id, e]) =>
+    [id, { max: fullest(e.max), min: fullest(e.min), mean: fullest(e.mean) }]));
   // Collapse to the handful of figures the pages actually print.
   const out = new Map();
   for (const [id, e] of bySite) {
@@ -168,23 +190,14 @@ async function fetchDailyStats(state) {
 
 // --- assembly ---------------------------------------------------------------
 
-// Keep the gages USGS types as streams.
-//
-// Fail open: if the site service returns nothing at all -- an outage, a schema
-// change -- publish what we have rather than silently emptying a state. A build
-// that quietly ships zero pages is worse than one that ships a few wells.
-export function onlyStreams(gages, sites) {
-  if (!sites || sites.size === 0) return gages;
-  return new Map([...gages].filter(([id]) => sites.has(id)));
-}
-
 export async function collectState({ code, name }) {
-  const [sites, gages, stats] = await Promise.all([
-    fetchSites(code), fetchGages(code), fetchDailyStats(code),
-  ]);
+  const [{ catalog, active }, stats] = await Promise.all([nationalGages(), fetchDailyStats(name)]);
+  const gages = streamGages(catalog, active, { code, name });
+  // Every state here has dozens. None means USGS changed something, and shipping
+  // it would delete the state from the site while looking like success.
+  if (!gages.size) throw new Error(`USGS lists no temperature gages in ${name}`);
   const rows = [];
-  for (const [id, g] of onlyStreams(gages, sites)) {
-    const meta = sites.get(id) || {};
+  for (const [id, g] of gages) {
     const river = riverName(g.rawName, code);
     if (!river) continue;
     rows.push({
@@ -193,9 +206,6 @@ export async function collectState({ code, name }) {
       station: stationName(g.rawName, code),
       river,
       riverSlug: slugify(river),
-      elevationFt: meta.elevationFt ?? null,
-      drainageSqMi: meta.drainageSqMi ?? null,
-      huc: meta.huc ?? null,
       stats: stats.get(id) || null,
     });
   }

@@ -6,6 +6,7 @@
 // sentence. The live reading is layered on top afterwards for the human.
 
 import { DAYS } from './usgs.mjs';
+import '../assets/usgs.js';   // defines the USGS global
 import { PLACE_RADIUS_MI, PLACE_MAX_GAGES } from './places.mjs';
 
 export const ORIGIN = 'https://trout-temps.nickknows.net';
@@ -89,8 +90,7 @@ ${extraCss.join('\n')}
 function foot(extraScripts = '') {
   return `<footer>
   <div class="wrap">
-    Data: <a href="https://waterservices.usgs.gov" target="_blank" rel="noopener">USGS Instantaneous Values</a>
-    and <a href="https://waterservices.usgs.gov/rest/DV-Service.html" target="_blank" rel="noopener">Daily Values</a> services · parameter 00010 (water temperature).
+    Data: <a href="https://api.waterdata.usgs.gov/" target="_blank" rel="noopener">USGS Water Data API</a> · parameter 00010 (water temperature).
     Readings are point-in-time at the gage and may differ from where you stand on the river.
     The 65&deg;F guidance is a widely used rule of thumb for coldwater trout; check local
     regulations and any voluntary fishing closures.
@@ -279,7 +279,7 @@ export function gagePage(g, river, state, siblings, nearby = []) {
       distribution: {
         '@type': 'DataDownload',
         encodingFormat: 'application/json',
-        contentUrl: `https://waterservices.usgs.gov/nwis/iv/?format=json&sites=${g.id}&parameterCd=00010`,
+        contentUrl: USGS.latestTempsUrl({ monitoring_location_id: USGS.locationId(g.id) }),
       },
     });
   }
@@ -334,7 +334,8 @@ export function gagePage(g, river, state, siblings, nearby = []) {
 </section>
 `
 + foot(`<script>window.TROUT_GAGE=${jsonForScript({ site: g.id, name: g.station, state: state.code })};</script>
-<script src="/assets/gage.js"></script>`);
+<script src="/assets/usgs.js"></script>
+<script src="/assets/gage.js?v=2"></script>`);
 }
 
 // --- river page -------------------------------------------------------------
@@ -461,7 +462,8 @@ ${rows}
    · <a href="/rivers/">Every river we track</a></p>
 </section>
 `
-+ foot(`<script src="/assets/live.js"></script>`);
++ foot(`<script src="/assets/usgs.js"></script>
+<script src="/assets/live.js?v=2"></script>`);
 }
 
 // --- state index ------------------------------------------------------------
@@ -824,7 +826,8 @@ ${rows}
    · <a href="/?state=${esc(state.code)}">Live ${esc(state.name)} map</a></p>
 </section>
 `
-+ foot(`<script src="/assets/live.js"></script>`);
++ foot(`<script src="/assets/usgs.js"></script>
+<script src="/assets/live.js?v=2"></script>`);
 }
 
 // A town whose gage list turned out to be the same water as a neighbour's.

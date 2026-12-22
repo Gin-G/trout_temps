@@ -580,10 +580,11 @@
 
 <footer>
   <div class="wrap">
-    Data: <a href="https://waterservices.usgs.gov" target="_blank" rel="noopener">USGS Instantaneous Values service</a> · parameter 00010 (water temperature). Readings are point-in-time at the gage and may differ from where you stand on the river. The 65°F guidance is a widely used rule of thumb for coldwater trout; check local regulations and any voluntary fishing closures.
+    Data: <a href="https://api.waterdata.usgs.gov/" target="_blank" rel="noopener">USGS Water Data API</a> · parameter 00010 (water temperature). Readings are point-in-time at the gage and may differ from where you stand on the river. The 65°F guidance is a widely used rule of thumb for coldwater trout; check local regulations and any voluntary fishing closures.
   </div>
 </footer>
 
+<script src="/assets/usgs.js"></script>
 <script>
 const cToF = c => c * 9/5 + 32;
 // A state's readings are good for this long before we ask USGS again.
@@ -654,10 +655,10 @@ function distanceMi(aLat, aLon, bLat, bLon) {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-// USGS rejects a bounding box whose area exceeds 25 square degrees measured at
-// the equator — width x height x cos(latitude nearest the equator). A 100-mile
-// box is well inside that everywhere in the lower 48, but the widened one is
-// close enough to the line to be worth clamping rather than trusting.
+// Keep the box to 25 square degrees measured at the equator — width x height x
+// cos(latitude nearest the equator). That was a hard limit in the USGS service
+// this used to read; now it just keeps the answer small enough for a phone. A
+// 100-mile box is well inside it, the widened one is close to the line.
 //
 // Coordinates go out rounded to one decimal, about 7 miles. The box is all USGS
 // needs, and it means the visitor's actual position is never put in a URL.
@@ -665,7 +666,7 @@ function boundingBox(lat, lon, miles) {
   const dLat = miles / MILES_PER_DEG_LAT;
   const cosLat = Math.max(0.05, Math.cos(lat * Math.PI / 180));
   let dLon = miles / (MILES_PER_DEG_LAT * cosLat);
-  // The edge nearest the equator is the widest, and the one USGS measures.
+  // The edge nearest the equator is the widest.
   const edgeLat = Math.max(0, Math.abs(lat) - dLat);
   const cosEdge = Math.cos(edgeLat * Math.PI / 180);
   const height = 2 * dLat;
@@ -711,37 +712,40 @@ function rememberState(code) {
   try { localStorage.setItem(STATE_KEY, code); } catch (e) { /* storage blocked */ }
 }
 
-// One row per gage from a USGS instantaneous-values payload, newest reading only.
-function parseSeries(json) {
-  const series = (json && json.value && json.value.timeSeries) || [];
-  const rows = series.map(ts => {
-    const vals = ts.values?.[0]?.value || [];
-    const last = vals[vals.length - 1];
-    if (!last || last.value === '' || last.value === '-999999') return null;
-    const c = parseFloat(last.value);
-    if (isNaN(c)) return null;
+// One row per gage, newest reading only. Names come from a separate USGS answer;
+// a gage we could not name is still a gage worth listing.
+function parseSeries(json, names = new Map()) {
+  return [...USGS.latestBySite(json).values()].map(({ site, c, time, at, lat, lon }) => {
     const f = cToF(c);
-    const geo = ts.sourceInfo?.geoLocation?.geogLocation || {};
-    const time = last.dateTime;
     return {
-      name: ts.sourceInfo.siteName,
-      site: ts.sourceInfo.siteCode?.[0]?.value,
-      lat: parseFloat(geo.latitude),
-      lon: parseFloat(geo.longitude),
-      time,
-      stale: Date.now() - new Date(time).getTime() > STALE_MS,
+      name: names.get(site) || `Gage ${site}`,
+      site, lat, lon, time,
+      stale: Date.now() - at > STALE_MS,
       c, f, cls: classify(f),
     };
-  }).filter(Boolean);
-  // de-dupe by site (some sites report multiple sub-series)
-  const seen = new Set();
-  return rows.filter(d => seen.has(d.site) ? false : seen.add(d.site));
+  });
 }
 
-function ivUrl(params) {
-  return 'https://waterservices.usgs.gov/nwis/iv/?format=json&' + params
-       + '&parameterCd=00010&siteStatus=active';
+// Gage names for an area. They do not change between refreshes, so each area is
+// asked for once; a failure costs the names, not the readings.
+const nameCache = new Map();
+function namesFor(where) {
+  const key = JSON.stringify(where);
+  if (!nameCache.has(key)) {
+    nameCache.set(key, fetch(USGS.gageNamesUrl(where)).then(USGS.check).then(USGS.namesBySite)
+      .catch(() => { nameCache.delete(key); return new Map(); }));
+  }
+  return nameCache.get(key);
 }
+
+async function fetchGages(where) {
+  const [json, names] = await Promise.all([
+    fetch(USGS.latestTempsUrl(where)).then(USGS.check), namesFor(where),
+  ]);
+  return parseSeries(json, names);
+}
+
+const boxParam = b => ({ bbox: [b.west, b.south, b.east, b.north].join(',') });
 
 // Distance is what "near me" sorts and labels by, so it is stamped on every row
 // the moment the readings land rather than recomputed on each render.
@@ -777,13 +781,13 @@ async function plan(force) {
   if (mode !== 'near') {
     const st = els.state.value;
     rememberState(st);
-    return { key: st, url: ivUrl(`stateCd=${st}`), label: stateName(st), from: null };
+    return { key: st, where: { state_name: stateName(st) }, label: stateName(st), from: null };
   }
   if (!here || force) here = await askForLocation();
   const box = boundingBox(here.lat, here.lon, NEAR_MI);
   return {
     key: `near:${box.west},${box.south},${box.east},${box.north}`,
-    url: ivUrl(`bBox=${box.west},${box.south},${box.east},${box.north}`),
+    where: boxParam(box),
     label: `${NEAR_MI} miles of you`,
     from: here,
     box,
@@ -824,20 +828,16 @@ async function load({ force = false } = {}) {
     els.stations.innerHTML = '<div class="state"><div class="spinner"></div>Reading the gages…</div>';
     announce(`Loading gages within ${p.label}…`);
 
-    const res = await fetch(p.url);
-    if (!res.ok) throw new Error('USGS service returned ' + res.status);
-    let rows = withDistance(parseSeries(await res.json()), p.from);
+    let rows = withDistance(await fetchGages(p.where), p.from);
 
     // A quiet corner of the map is worth one wider look before saying "nothing".
     if (mode === 'near' && rows.length < THIN_RESULT) {
       const wide = boundingBox(here.lat, here.lon, WIDEN_MI);
-      const res2 = await fetch(ivUrl(`bBox=${wide.west},${wide.south},${wide.east},${wide.north}`));
-      if (res2.ok) {
-        const wider = withDistance(parseSeries(await res2.json()), p.from);
-        if (wider.length > rows.length) {
-          rows = wider;
-          p.label = `${WIDEN_MI} miles of you`;
-        }
+      // The first answer still stands if the wider one fails.
+      const wider = withDistance(await fetchGages(boxParam(wide)).catch(() => []), p.from);
+      if (wider.length > rows.length) {
+        rows = wider;
+        p.label = `${WIDEN_MI} miles of you`;
       }
     }
 

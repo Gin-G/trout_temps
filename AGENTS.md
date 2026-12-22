@@ -16,7 +16,7 @@ Project status, goals and the open to-do list live in [IDEA.md](IDEA.md). The Id
 
 - `trout_temps.html`: the dashboard (list + map), served as `/`. Its app logic is the last inline `<script>`.
 - `detail.html`: legacy query-string gage view, kept for existing links.
-- `assets/`: CSS/JS shared by the dashboard, `detail.html` and every generated page (`gage.js`, `live.js`, ...).
+- `assets/`: CSS/JS shared by the dashboard, `detail.html` and every generated page (`gage.js`, `live.js`, ...). `usgs.js` is the only code that builds USGS URLs or reads its answers; the build imports it too. Bump `?v=` on a script tag when a change must not run against an hour-old cached copy.
 - `build/`: generator. `generate.mjs` (entry), `usgs.mjs` (fetch/parse), `rivers.mjs` (name parsing/slugs), `places.mjs` (town pages), `templates.mjs` (HTML), `social-card.py`.
 - `tests/`: `node:test` suite; `harness.mjs` extracts the inline script and runs shipped code against a stub DOM.
 - `nginx.conf`, `security-headers.conf`: server config baked into the image (CSP, headers, `/healthz`, caching).

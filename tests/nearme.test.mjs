@@ -1,30 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadDashboard, settle } from './harness.mjs';
+import { loadDashboard, settle, usgsPayload as payload } from './harness.mjs';
 
 // A state line is not a fishing constraint: from Fort Collins the closest cold
 // water is over the Wyoming border, and picking "Colorado" hides it. "Near me"
 // reads a box around the visitor instead.
 
 const FORT_COLLINS = { lat: 40.585, lon: -105.084 };
-
-// Timestamps are relative to now, because the page calls anything over a day old
-// stale. `ageHours` is how a test asks for a gage that stopped reporting.
-const payload = (gages) => ({
-  value: {
-    timeSeries: gages.map((g) => ({
-      sourceInfo: {
-        siteName: g.name,
-        siteCode: [{ value: g.site }],
-        geoLocation: { geogLocation: { latitude: g.lat, longitude: g.lon } },
-      },
-      values: [{ value: [{
-        value: String(g.c ?? 12),
-        dateTime: new Date(Date.now() - (g.ageHours ?? 1) * 3600e3).toISOString(),
-      }] }],
-    })),
-  },
-});
 
 // --- the maths --------------------------------------------------------------
 
@@ -36,10 +18,9 @@ test('distance is measured over the globe, not the coordinate grid', () => {
   assert.equal(api.distanceMi(40, -105, 40, -105), 0);
 });
 
-test('the bounding box stays inside the area USGS will accept', () => {
+test('the bounding box never grows past 25 square degrees', () => {
   const { api } = loadDashboard();
-  // USGS rejects a box whose width x height x cos(latitude nearest the equator)
-  // is over 25 square degrees, so every box we can produce has to be under it.
+  // Width x height x cos(latitude nearest the equator), in square degrees.
   for (const lat of [25, 33, 40, 45, 49]) {
     for (const miles of [100, 150, 400]) {
       const b = api.boundingBox(lat, -105, miles);
@@ -84,10 +65,13 @@ test('near me queries a box, not a state', async () => {
   await settle();
   api.setMode('near');
   await settle();
-  const boxCall = urls.find((u) => u.includes('bBox='));
-  assert.ok(boxCall, 'expected a bBox query, got: ' + urls.join(' | '));
-  assert.ok(!boxCall.includes('stateCd='), 'a box query must not also pin a state');
-  assert.ok(boxCall.includes('parameterCd=00010'));
+  const boxCall = urls.map((u) => new URL(u)).find((u) => u.searchParams.has('bbox') && u.pathname.includes('latest-continuous'));
+  assert.ok(boxCall, 'expected a bbox query, got: ' + urls.join(' | '));
+  assert.ok(!boxCall.searchParams.has('state_name'), 'a box query must not also pin a state');
+  // West, south, east, north, in that order.
+  const [w, s, e, n] = boxCall.searchParams.get('bbox').split(',').map(Number);
+  assert.ok(w < FORT_COLLINS.lon && FORT_COLLINS.lon < e && s < FORT_COLLINS.lat && FORT_COLLINS.lat < n);
+  assert.equal(boxCall.searchParams.get('parameter_code'), '00010');
 });
 
 test('every row is stamped with its distance and sorted by it', async () => {

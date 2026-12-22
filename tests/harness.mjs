@@ -4,6 +4,7 @@
 // second copy of the code to drift from the first.
 import fs from 'node:fs';
 import path from 'node:path';
+import '../assets/usgs.js';   // the USGS global every page script expects
 
 const root = path.join(import.meta.dirname, '..');
 
@@ -72,6 +73,31 @@ export function stateOptions() {
   return [...readPage('trout_temps.html').matchAll(/<option value="([a-z]{2})">([^<]+)<\/option>/g)]
     .map(m => ({ value: m[1], text: m[2] }));
 }
+
+// What the USGS Water Data API answers, trimmed to what the site reads: one
+// feature per time series. The real API sends names in a second answer; carrying
+// them here too lets one payload stand in for both.
+export function usgsPayload(gages) {
+  return {
+    type: 'FeatureCollection',
+    features: gages.map((g, i) => ({
+      type: 'Feature',
+      properties: {
+        time_series_id: g.series ?? `s${i}`,
+        monitoring_location_id: g.locationId ?? `USGS-${g.site}`,
+        monitoring_location_name: g.name,
+        parameter_code: '00010',
+        time: new Date(Date.now() - (g.ageHours ?? 1) * 3600e3).toISOString(),
+        value: g.c === null ? null : String(g.c ?? 12),
+      },
+      geometry: g.geo === false ? null
+        : { type: 'Point', coordinates: [g.lon ?? -105.2, g.lat ?? 39.1] },
+    })),
+  };
+}
+
+// The same, as a fetch() result.
+export const usgsResponse = (gages) => ({ ok: true, status: 200, json: async () => usgsPayload(gages) });
 
 const offline = () => Promise.reject(new Error('offline'));
 
