@@ -334,7 +334,7 @@ export function gagePage(g, river, state, siblings, nearby = []) {
 </section>
 `
 + foot(`<script>window.TROUT_GAGE=${jsonForScript({ site: g.id, name: g.station, state: state.code })};</script>
-<script src="/assets/usgs.js"></script>
+<script src="/assets/usgs.js?v=1"></script>
 <script src="/assets/gage.js?v=2"></script>`);
 }
 
@@ -462,7 +462,7 @@ ${rows}
    · <a href="/rivers/">Every river we track</a></p>
 </section>
 `
-+ foot(`<script src="/assets/usgs.js"></script>
++ foot(`<script src="/assets/usgs.js?v=1"></script>
 <script src="/assets/live.js?v=2"></script>`);
 }
 
@@ -826,7 +826,7 @@ ${rows}
    · <a href="/?state=${esc(state.code)}">Live ${esc(state.name)} map</a></p>
 </section>
 `
-+ foot(`<script src="/assets/usgs.js"></script>
++ foot(`<script src="/assets/usgs.js?v=1"></script>
 <script src="/assets/live.js?v=2"></script>`);
 }
 
