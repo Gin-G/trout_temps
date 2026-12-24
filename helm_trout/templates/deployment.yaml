@@ -24,6 +24,22 @@ spec:
         fsGroup: 101
         seccompProfile:
           type: RuntimeDefault
+      # Small and stateless, so prefer the small gingbox node: it frees pod slots
+      # on gingmachine. Only a preference, so it can still run elsewhere.
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [gingbox]
+      tolerations:
+        - key: small-disk
+          operator: Equal
+          value: "true"
+          effect: PreferNoSchedule
       containers:
       - name: {{ .Values.app.name }}
         image: {{ .Values.app.image }}
